@@ -1416,6 +1416,79 @@ code {
   font-weight: 700;
 }
 
+/* Inline Markdown media previews */
+
+.cm-media {
+  padding: 8px 2px 22px;
+}
+
+.cm-media-figure {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 9px;
+  margin: 0;
+  max-width: 100%;
+}
+
+.cm-media-frame {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: fit-content;
+  max-width: 100%;
+  min-width: min(100%, 220px);
+  min-height: 48px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--code-bg);
+}
+
+.cm-media-image {
+  display: block;
+  width: auto;
+  max-width: 100%;
+  height: auto;
+  max-height: 68vh;
+  object-fit: contain;
+}
+
+.cm-media-video {
+  display: block;
+  width: auto;
+  max-width: 100%;
+  height: auto;
+  max-height: 60vh;
+  background: #000;
+}
+
+.cm-media-caption {
+  max-width: 100%;
+  margin: 0;
+  padding: 0 2px;
+  color: var(--muted);
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+
+.cm-media-status {
+  padding: 16px 20px;
+  color: var(--muted);
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+
+.cm-media-error {
+  max-width: 480px;
+  color: var(--warning);
+}
+
+.cm-media-figure.is-error .cm-media-frame {
+  border-color: var(--warning-border);
+  background: var(--warning-soft);
+}
+
 /* HTML reading view */
 
 .html-view {

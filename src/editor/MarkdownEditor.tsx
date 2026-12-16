@@ -11,9 +11,12 @@ import {
   drawSelection,
   dropCursor,
   keymap,
+  WidgetType,
   type DecorationSet,
   type ViewUpdate,
 } from '@codemirror/view';
+import { extractMarkdownMedia, type MediaRef } from '../lib/markdownMedia';
+import type { MediaLoader } from '../lib/mediaResolver';
 
 export interface MarkdownEditorHandle {
   scrollToOffset: (offset: number) => void;
@@ -22,6 +25,8 @@ export interface MarkdownEditorHandle {
 
 interface MarkdownEditorProps {
   value: string;
+  filePath: string;
+  mediaLoader?: MediaLoader;
   onChange: (value: string) => void;
   ariaLabel?: string;
 }
@@ -35,7 +40,7 @@ const HEADING_LINE_CLASS: Record<number, string> = {
   6: 'cm-md-h6',
 };
 
-function buildDecorations(view: EditorView): DecorationSet {
+function buildDecorations(view: EditorView, filePath: string, loader: MediaLoader): DecorationSet {
   const ranges: Range<Decoration>[] = [];
   const lineClasses = new Map<number, Set<string>>();
   const doc = view.state.doc;
@@ -184,27 +189,150 @@ function buildDecorations(view: EditorView): DecorationSet {
     ranges.push(Decoration.line({ class: Array.from(classes).join(' ') }).range(line.from));
   }
 
+  const mediaRefs = extractMarkdownMedia(doc.toString(), filePath);
+  for (const mediaRef of mediaRefs) {
+    const line = doc.lineAt(Math.min(mediaRef.from, doc.length));
+    const lineVisible = view.visibleRanges.some((range) => line.from <= range.to && line.to >= range.from);
+    if (!lineVisible) continue;
+    ranges.push(
+      Decoration.widget({
+        widget: new MarkdownMediaWidget(mediaRef, loader),
+        block: true,
+        side: 1,
+      }).range(mediaRef.insertPos),
+    );
+  }
+
   return Decoration.set(ranges, true);
 }
 
-const markdownDecorations = ViewPlugin.fromClass(
-  class {
-    decorations: DecorationSet;
+class MarkdownMediaWidget extends WidgetType {
+  constructor(
+    readonly mediaRef: MediaRef,
+    readonly loader: MediaLoader,
+  ) {
+    super();
+  }
 
-    constructor(view: EditorView) {
-      this.decorations = buildDecorations(view);
+  eq(other: WidgetType): boolean {
+    if (!(other instanceof MarkdownMediaWidget)) return false;
+    const a = this.mediaRef;
+    const b = other.mediaRef;
+    return (
+      a.kind === b.kind &&
+      a.target === b.target &&
+      a.resolvedPath === b.resolvedPath &&
+      a.external === b.external &&
+      a.caption === b.caption
+    );
+  }
+
+  toDOM(view: EditorView): HTMLElement {
+    const ref = this.mediaRef;
+    const root = document.createElement('div');
+    root.className = 'cm-media';
+    root.contentEditable = 'false';
+
+    const figure = document.createElement('figure');
+    figure.className = 'cm-media-figure';
+
+    const frame = document.createElement('div');
+    frame.className = 'cm-media-frame';
+
+    const status = document.createElement('div');
+    status.className = 'cm-media-status';
+    status.textContent = ref.kind === 'video' ? 'Loading video…' : 'Loading image…';
+    frame.appendChild(status);
+    figure.appendChild(frame);
+
+    if (ref.caption) {
+      const caption = document.createElement('figcaption');
+      caption.className = 'cm-media-caption';
+      caption.textContent = ref.caption;
+      figure.appendChild(caption);
     }
 
-    update(update: ViewUpdate) {
-      if (update.docChanged || update.viewportChanged) {
-        this.decorations = buildDecorations(update.view);
+    root.appendChild(figure);
+
+    const remeasure = () => {
+      try {
+        if (view.dom.isConnected) view.requestMeasure();
+      } catch {
+        // The editor may already be torn down when a slow asset finishes loading.
       }
-    }
-  },
-  { decorations: (plugin) => plugin.decorations },
-);
+    };
 
-function createExtensions(onChange: (value: string) => void) {
+    const showError = (message: string) => {
+      const error = document.createElement('div');
+      error.className = 'cm-media-status cm-media-error';
+      error.textContent = message;
+      frame.replaceChildren(error);
+      figure.classList.add('is-error');
+      remeasure();
+    };
+
+    const mount = (url: string) => {
+      if (ref.kind === 'video') {
+        const video = document.createElement('video');
+        video.className = 'cm-media-video';
+        video.src = url;
+        video.controls = true;
+        video.muted = true;
+        video.playsInline = true;
+        video.preload = 'metadata';
+        video.setAttribute('playsinline', '');
+        video.setAttribute('aria-label', ref.caption || 'Video preview');
+        video.addEventListener('error', () => showError(`Could not play ${ref.target}.`), { once: true });
+        video.addEventListener('loadedmetadata', remeasure, { once: true });
+        frame.replaceChildren(video);
+      } else {
+        const image = document.createElement('img');
+        image.className = 'cm-media-image';
+        image.src = url;
+        image.alt = ref.caption;
+        image.loading = 'lazy';
+        image.decoding = 'async';
+        image.addEventListener('error', () => showError(`Could not load ${ref.target}.`), { once: true });
+        image.addEventListener('load', remeasure, { once: true });
+        frame.replaceChildren(image);
+      }
+      remeasure();
+    };
+
+    this.loader(ref)
+      .then((result) => {
+        if ('error' in result) {
+          showError(result.error);
+          return;
+        }
+        mount(result.url);
+      })
+      .catch(() => showError(`Could not load ${ref.target}.`));
+
+    return root;
+  }
+}
+
+function createMarkdownDecorations(filePath: string, loader: MediaLoader) {
+  return ViewPlugin.fromClass(
+    class {
+      decorations: DecorationSet;
+
+      constructor(view: EditorView) {
+        this.decorations = buildDecorations(view, filePath, loader);
+      }
+
+      update(update: ViewUpdate) {
+        if (update.docChanged || update.viewportChanged) {
+          this.decorations = buildDecorations(update.view, filePath, loader);
+        }
+      }
+    },
+    { decorations: (plugin) => plugin.decorations },
+  );
+}
+
+function createExtensions(onChange: (value: string) => void, filePath: string, loader: MediaLoader) {
   return [
     history(),
     drawSelection(),
@@ -213,7 +341,7 @@ function createExtensions(onChange: (value: string) => void) {
     markdown({ base: markdownLanguage }),
     search({ top: true }),
     keymap.of([...defaultKeymap, ...historyKeymap, ...searchKeymap, indentWithTab]),
-    markdownDecorations,
+    createMarkdownDecorations(filePath, loader),
     EditorView.updateListener.of((update) => {
       if (update.docChanged) {
         onChange(update.state.doc.toString());
@@ -228,21 +356,29 @@ function createExtensions(onChange: (value: string) => void) {
 }
 
 const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorProps>(function MarkdownEditor(
-  { value, onChange, ariaLabel = 'Markdown editor' },
+  { value, filePath, mediaLoader, onChange, ariaLabel = 'Markdown editor' },
   ref,
 ) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const viewRef = useRef<EditorView | null>(null);
   const onChangeRef = useRef(onChange);
   const initialValueRef = useRef(value);
+  const filePathRef = useRef(filePath);
+  const mediaLoaderRef = useRef<MediaLoader | undefined>(mediaLoader);
   onChangeRef.current = onChange;
+  mediaLoaderRef.current = mediaLoader;
 
   useEffect(() => {
     const parent = containerRef.current;
     if (!parent) return;
+    const loader: MediaLoader = (mediaRef) => {
+      const currentLoader = mediaLoaderRef.current;
+      if (currentLoader) return currentLoader(mediaRef);
+      return Promise.resolve({ error: 'Media previews are unavailable for this document.' });
+    };
     const state = EditorState.create({
       doc: initialValueRef.current,
-      extensions: createExtensions((next) => onChangeRef.current(next)),
+      extensions: createExtensions((next) => onChangeRef.current(next), filePathRef.current, loader),
     });
     const view = new EditorView({ state, parent });
     viewRef.current = view;
