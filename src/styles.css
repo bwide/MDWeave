@@ -1450,7 +1450,7 @@ code {
   width: auto;
   max-width: 100%;
   height: auto;
-  max-height: 68vh;
+  max-height: min(68vh, 560px);
   object-fit: contain;
 }
 
@@ -1459,7 +1459,7 @@ code {
   width: auto;
   max-width: 100%;
   height: auto;
-  max-height: 60vh;
+  max-height: min(60vh, 480px);
   background: #000;
 }
 

@@ -3,7 +3,7 @@ import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirro
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
 import { syntaxTree } from '@codemirror/language';
 import { search, searchKeymap } from '@codemirror/search';
-import { EditorState, type Range } from '@codemirror/state';
+import { EditorState, StateField, type Range } from '@codemirror/state';
 import {
   Decoration,
   EditorView,
@@ -40,7 +40,7 @@ const HEADING_LINE_CLASS: Record<number, string> = {
   6: 'cm-md-h6',
 };
 
-function buildDecorations(view: EditorView, filePath: string, loader: MediaLoader): DecorationSet {
+function buildDecorations(view: EditorView): DecorationSet {
   const ranges: Range<Decoration>[] = [];
   const lineClasses = new Map<number, Set<string>>();
   const doc = view.state.doc;
@@ -189,20 +189,18 @@ function buildDecorations(view: EditorView, filePath: string, loader: MediaLoade
     ranges.push(Decoration.line({ class: Array.from(classes).join(' ') }).range(line.from));
   }
 
-  const mediaRefs = extractMarkdownMedia(doc.toString(), filePath);
-  for (const mediaRef of mediaRefs) {
-    const line = doc.lineAt(Math.min(mediaRef.from, doc.length));
-    const lineVisible = view.visibleRanges.some((range) => line.from <= range.to && line.to >= range.from);
-    if (!lineVisible) continue;
-    ranges.push(
-      Decoration.widget({
-        widget: new MarkdownMediaWidget(mediaRef, loader),
-        block: true,
-        side: 1,
-      }).range(mediaRef.insertPos),
-    );
-  }
+  return Decoration.set(ranges, true);
+}
 
+function buildMediaDecorations(state: EditorState, filePath: string, loader: MediaLoader): DecorationSet {
+  const refs = extractMarkdownMedia(state.doc.toString(), filePath);
+  const ranges = refs.map((mediaRef) =>
+    Decoration.widget({
+      widget: new MarkdownMediaWidget(mediaRef, loader),
+      block: true,
+      side: 1,
+    }).range(mediaRef.insertPos),
+  );
   return Decoration.set(ranges, true);
 }
 
@@ -313,23 +311,33 @@ class MarkdownMediaWidget extends WidgetType {
   }
 }
 
-function createMarkdownDecorations(filePath: string, loader: MediaLoader) {
-  return ViewPlugin.fromClass(
-    class {
-      decorations: DecorationSet;
+const markdownDecorations = ViewPlugin.fromClass(
+  class {
+    decorations: DecorationSet;
 
-      constructor(view: EditorView) {
-        this.decorations = buildDecorations(view, filePath, loader);
-      }
+    constructor(view: EditorView) {
+      this.decorations = buildDecorations(view);
+    }
 
-      update(update: ViewUpdate) {
-        if (update.docChanged || update.viewportChanged) {
-          this.decorations = buildDecorations(update.view, filePath, loader);
-        }
+    update(update: ViewUpdate) {
+      if (update.docChanged || update.viewportChanged) {
+        this.decorations = buildDecorations(update.view);
       }
+    }
+  },
+  { decorations: (plugin) => plugin.decorations },
+);
+
+function createMediaDecorations(filePath: string, loader: MediaLoader) {
+  return StateField.define<DecorationSet>({
+    create(state) {
+      return buildMediaDecorations(state, filePath, loader);
     },
-    { decorations: (plugin) => plugin.decorations },
-  );
+    update(decorations, transaction) {
+      return transaction.docChanged ? buildMediaDecorations(transaction.state, filePath, loader) : decorations;
+    },
+    provide: (field) => EditorView.decorations.from(field),
+  });
 }
 
 function createExtensions(onChange: (value: string) => void, filePath: string, loader: MediaLoader) {
@@ -341,7 +349,8 @@ function createExtensions(onChange: (value: string) => void, filePath: string, l
     markdown({ base: markdownLanguage }),
     search({ top: true }),
     keymap.of([...defaultKeymap, ...historyKeymap, ...searchKeymap, indentWithTab]),
-    createMarkdownDecorations(filePath, loader),
+    markdownDecorations,
+    createMediaDecorations(filePath, loader),
     EditorView.updateListener.of((update) => {
       if (update.docChanged) {
         onChange(update.state.doc.toString());
