@@ -9,6 +9,7 @@ Built with React, Vite, TypeScript, CodeMirror 6, and the GitHub REST API. It ru
 - **Repository navigator** — scans a repo tree and shows only Markdown and HTML files, with a searchable file tree and a live document outline.
 - **Mapping presets** — “Docs folders + READMEs”, “All Markdown & HTML”, or custom include/exclude globs. Build, vendor, dependency, and hidden tooling folders are always skipped.
 - **Markdown editor** — syntax markers such as `##` stay visible at the start of the line while headings, emphasis, links, lists, quotes, and code receive live typography.
+- **Inline media previews** — Markdown image syntax and links to local image or video files render below their source lines, keeping the bracketed text as a small footer. Relative paths load through the GitHub API, so private repositories work with a token. See [`sample/README.md`](sample/README.md) for a short tapestry reading sample using Wikimedia Commons images.
 - **Local drafts** — autosaved in IndexedDB per repository, branch, and file. Drafts survive reloads and failed commits.
 - **GitHub commits** — commit to the current branch or create a new branch, using the loaded blob SHA to detect remote changes.
 - **Read-only HTML reader** — renders HTML in a sandboxed frame with scripts disabled, rewrites relative stylesheets and images through authenticated GitHub fetches, builds an outline, and routes internal document links back into the app.
@@ -67,5 +68,6 @@ src/
   editor/         CodeMirror 6 Markdown editor and live decorations
   hooks/          GitHub token/session and theme hooks
   lib/            GitHub API, repo mapping, routing, drafts, outline extraction, HTML preparation
-tests/            Vitest coverage for mapping, parsing, outlines, and HTML rewriting
+tests/            Vitest coverage for mapping, parsing, outlines, media previews, and HTML rewriting
+sample/           Reference Markdown file plus image and video assets for inline media previews
 ```

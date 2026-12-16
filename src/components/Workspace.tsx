@@ -30,6 +30,7 @@ import {
 import { prepareHtmlDocument, type PreparedHtml } from '../lib/html';
 import { deleteDraft, draftKey, getDraft, putDraft } from '../lib/db';
 import { loadMapping, saveMapping } from '../lib/mappingStore';
+import { createMediaResolver } from '../lib/mediaResolver';
 import { extractMarkdownOutline } from '../lib/outline';
 import { addRecentRepo } from '../lib/recent';
 import { defaultMappingFor, docKindForPath, filterRepoFiles } from '../lib/repo';
@@ -159,6 +160,15 @@ export default function Workspace({ route, auth, theme, onToggleTheme, onOpenTok
   latestFileRef.current = file;
 
   const effectiveRef = route.ref ?? (repoStatus === 'ready' && repoInfo ? repoInfo.defaultBranch : '');
+
+  const mediaResolver = useMemo(
+    () => createMediaResolver({ owner, repo, ref: effectiveRef, token: auth.token }),
+    [owner, repo, effectiveRef, auth.token],
+  );
+
+  useEffect(() => {
+    return () => mediaResolver.dispose();
+  }, [mediaResolver]);
 
   const showToast = useCallback((message: string) => {
     setToast(message);
@@ -873,6 +883,8 @@ export default function Workspace({ route, auth, theme, onToggleTheme, onOpenTok
             key={`${file.ref}::${file.path}::${reloadNonce}`}
             ref={editorRef}
             value={file.content}
+            filePath={file.path}
+            mediaLoader={mediaResolver.load}
             onChange={handleEditorChange}
           />
         </div>
