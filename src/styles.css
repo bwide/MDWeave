@@ -1037,6 +1037,12 @@ code {
   font-size: 13.5px;
 }
 
+.button-share {
+  padding: 8px 12px;
+  border-radius: 9px;
+  font-size: 13.5px;
+}
+
 .save-state {
   display: inline-flex;
   align-items: center;
@@ -2071,11 +2077,13 @@ code {
     display: none;
   }
 
-  .button-save span {
+  .button-save span,
+  .button-share span {
     display: none;
   }
 
-  .button-save {
+  .button-save,
+  .button-share {
     padding: 9px;
   }
 

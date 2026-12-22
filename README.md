@@ -13,6 +13,7 @@ Built with React, Vite, TypeScript, CodeMirror 6, and the GitHub REST API. It ru
 - **Local drafts** — autosaved in IndexedDB per repository, branch, and file. Drafts survive reloads and failed commits.
 - **GitHub commits** — commit to the current branch or create a new branch, using the loaded blob SHA to detect remote changes.
 - **Read-only HTML reader** — renders HTML in a sandboxed frame with scripts disabled, rewrites relative stylesheets and images through authenticated GitHub fetches, builds an outline, and routes internal document links back into the app.
+- **Share as a single HTML file** — the **Share** button in the workspace downloads the open page as a self-contained `.html` file. Markdown is rendered to clean typography, and images, videos, audio, stylesheets, and other referenced repository assets are embedded as data URLs so the file can be emailed and opened offline on any computer. Relative document links become GitHub links, and scripts in HTML pages remain disabled. External assets are embedded when their host allows CORS; otherwise the remote URL is kept.
 - **Direct GitHub access** — no server, no OAuth App, no secrets. Tokens are sent only to `api.github.com`.
 
 ## Token setup
@@ -67,7 +68,7 @@ src/
   components/     Landing, token dialog, workspace shell, navigator, mapping, commit dialog, HTML view
   editor/         CodeMirror 6 Markdown editor and live decorations
   hooks/          GitHub token/session and theme hooks
-  lib/            GitHub API, repo mapping, routing, drafts, outline extraction, HTML preparation
+  lib/            GitHub API, repo mapping, routing, drafts, outline extraction, HTML preparation, standalone page sharing
 tests/            Vitest coverage for mapping, parsing, outlines, media previews, and HTML rewriting
 sample/           Reference Markdown file plus image and video assets for inline media previews
 ```

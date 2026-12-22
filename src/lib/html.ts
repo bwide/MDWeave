@@ -1,4 +1,5 @@
 import GithubSlugger from 'github-slugger';
+import { bytesToDataUrl, textToDataUrl } from './embed';
 import { getFileBytes } from './github';
 import { mimeTypeForPath, resolveRelativePath } from './paths';
 import { docKindForPath } from './repo';
@@ -59,6 +60,8 @@ interface PrepareHtmlOptions {
   ref: string;
   token?: string | null;
   signal?: AbortSignal;
+  /** Emit a single-file document with data URLs instead of preview blob URLs. */
+  standalone?: boolean;
 }
 
 export interface PreparedHtml {
@@ -70,12 +73,19 @@ export interface PreparedHtml {
 
 export async function prepareHtmlDocument(options: PrepareHtmlOptions): Promise<PreparedHtml> {
   const { html, path, owner, repo, ref, token, signal } = options;
+  const standalone = options.standalone === true;
   const parser = new DOMParser();
   const doc = parser.parseFromString(html, 'text/html');
 
+  const maxAssets = standalone ? 160 : MAX_ASSETS;
+  const maxTotalAssetBytes = standalone ? 256 * 1024 * 1024 : MAX_TOTAL_ASSET_BYTES;
+  const maxSingleAssetBytes = standalone ? 80 * 1024 * 1024 : MAX_SINGLE_ASSET_BYTES;
+
   const objectUrls: string[] = [];
   const assetCache = new Map<string, Promise<string | null>>();
-  const cssCache = new Map<string, Promise<string | null>>();
+  const externalAssetCache = new Map<string, Promise<string | null>>();
+  const cssTextCache = new Map<string, Promise<string | null>>();
+  const cssUrlCache = new Map<string, Promise<string | null>>();
   const cssInProgress = new Set<string>();
   const slugger = new GithubSlugger();
   let assetCount = 0;
@@ -89,26 +99,32 @@ export async function prepareHtmlDocument(options: PrepareHtmlOptions): Promise<
     return url;
   };
 
+  const encodeAssetUrl = (bytes: Uint8Array, type: string): string =>
+    standalone ? bytesToDataUrl(bytes, type) : createObjectUrl(bytes, type);
+
+  const encodeTextAssetUrl = (text: string, type: string): string =>
+    standalone ? textToDataUrl(text, type) : createObjectUrl(new TextEncoder().encode(text), type);
+
   const fetchAssetUrl = (assetPath: string): Promise<string | null> => {
     const cached = assetCache.get(assetPath);
     if (cached) return cached;
     const pending = (async (): Promise<string | null> => {
-      if (assetCount >= MAX_ASSETS || totalAssetBytes >= MAX_TOTAL_ASSET_BYTES) {
+      if (assetCount >= maxAssets || totalAssetBytes >= maxTotalAssetBytes) {
         missingAssets += 1;
         return null;
       }
       assetCount += 1;
       try {
         const { bytes, size } = await getFileBytes(owner, repo, assetPath, ref, token, {
-          maxBytes: MAX_SINGLE_ASSET_BYTES,
+          maxBytes: maxSingleAssetBytes,
           signal,
         });
-        if (totalAssetBytes + size > MAX_TOTAL_ASSET_BYTES) {
+        if (totalAssetBytes + size > maxTotalAssetBytes) {
           missingAssets += 1;
           return null;
         }
         totalAssetBytes += size;
-        return createObjectUrl(bytes, mimeTypeForPath(assetPath));
+        return encodeAssetUrl(bytes, mimeTypeForPath(assetPath));
       } catch {
         missingAssets += 1;
         return null;
@@ -118,22 +134,53 @@ export async function prepareHtmlDocument(options: PrepareHtmlOptions): Promise<
     return pending;
   };
 
-  const fetchCssUrl = async (cssPath: string, depth: number): Promise<string | null> => {
-    if (depth > MAX_CSS_DEPTH) return null;
-    const cached = cssCache.get(cssPath);
+  const fetchExternalAssetUrl = (url: string): Promise<string | null> => {
+    if (!standalone) return Promise.resolve(null);
+    const cached = externalAssetCache.get(url);
     if (cached) return cached;
-    if (cssInProgress.has(cssPath)) return null;
+    const pending = (async (): Promise<string | null> => {
+      if (assetCount >= maxAssets || totalAssetBytes >= maxTotalAssetBytes) {
+        missingAssets += 1;
+        return null;
+      }
+      assetCount += 1;
+      try {
+        const response = await fetch(url, { signal, credentials: 'omit', mode: 'cors' });
+        if (!response.ok) throw new Error('Could not fetch external asset.');
+        const buffer = await response.arrayBuffer();
+        if (buffer.byteLength > maxSingleAssetBytes || totalAssetBytes + buffer.byteLength > maxTotalAssetBytes) {
+          missingAssets += 1;
+          return null;
+        }
+        totalAssetBytes += buffer.byteLength;
+        const headerType = (response.headers.get('content-type') ?? '').split(';')[0].trim();
+        const pathType = mimeTypeForPath(url);
+        const type = headerType && headerType !== 'application/octet-stream' ? headerType : pathType;
+        return bytesToDataUrl(new Uint8Array(buffer), type);
+      } catch {
+        missingAssets += 1;
+        return null;
+      }
+    })();
+    externalAssetCache.set(url, pending);
+    return pending;
+  };
+
+  const fetchCssText = (cssPath: string, depth: number): Promise<string | null> => {
+    if (depth > MAX_CSS_DEPTH) return Promise.resolve(null);
+    const cached = cssTextCache.get(cssPath);
+    if (cached) return cached;
+    if (cssInProgress.has(cssPath)) return Promise.resolve(null);
 
     const pending = (async (): Promise<string | null> => {
       cssInProgress.add(cssPath);
       try {
         const { bytes } = await getFileBytes(owner, repo, cssPath, ref, token, {
-          maxBytes: MAX_SINGLE_ASSET_BYTES,
+          maxBytes: Math.min(maxSingleAssetBytes, 16 * 1024 * 1024),
           signal,
         });
         const css = new TextDecoder('utf-8').decode(bytes);
-        const rewritten = await rewriteCss(css, cssPath, depth + 1);
-        return createObjectUrl(new TextEncoder().encode(rewritten), 'text/css');
+        return await rewriteCss(css, cssPath, depth + 1);
       } catch {
         missingAssets += 1;
         return null;
@@ -141,7 +188,17 @@ export async function prepareHtmlDocument(options: PrepareHtmlOptions): Promise<
         cssInProgress.delete(cssPath);
       }
     })();
-    cssCache.set(cssPath, pending);
+    cssTextCache.set(cssPath, pending);
+    return pending;
+  };
+
+  const fetchCssUrl = (cssPath: string, depth: number): Promise<string | null> => {
+    const cached = cssUrlCache.get(cssPath);
+    if (cached) return cached;
+    const pending = fetchCssText(cssPath, depth).then((css) =>
+      css === null ? null : encodeTextAssetUrl(css, 'text/css'),
+    );
+    cssUrlCache.set(cssPath, pending);
     return pending;
   };
 
@@ -193,7 +250,13 @@ export async function prepareHtmlDocument(options: PrepareHtmlOptions): Promise<
     if (!value) return;
     const clean = value.trim();
     if (!clean || clean.startsWith('#') || clean.startsWith('data:') || clean.startsWith('blob:')) return;
-    if (isExternalReference(clean)) return;
+    if (isExternalReference(clean)) {
+      if (!standalone) return;
+      if (!/^(?:https?:)?\/\//i.test(clean)) return;
+      const url = await fetchExternalAssetUrl(clean.startsWith('//') ? `https:${clean}` : clean);
+      if (url) element.setAttribute(attribute, url);
+      return;
+    }
     const resolved = resolveRelativePath(basePath, clean);
     if (!resolved) return;
     const url = resolved.toLowerCase().endsWith('.css')
@@ -220,23 +283,25 @@ export async function prepareHtmlDocument(options: PrepareHtmlOptions): Promise<
     };
 
     if (/^https?:\/\//i.test(href)) {
-      try {
-        const url = new URL(href);
-        const blobPrefix = `/${owner}/${repo}/blob/${ref}/`;
-        const rawPrefix = `/${owner}/${repo}/${ref}/`;
-        let targetPath: string | null = null;
-        if (url.hostname === 'github.com' && url.pathname.startsWith(blobPrefix)) {
-          targetPath = decodeSafe(url.pathname.slice(blobPrefix.length));
-        } else if (url.hostname === 'raw.githubusercontent.com' && url.pathname.startsWith(rawPrefix)) {
-          targetPath = decodeSafe(url.pathname.slice(rawPrefix.length));
+      if (!standalone) {
+        try {
+          const url = new URL(href);
+          const blobPrefix = `/${owner}/${repo}/blob/${ref}/`;
+          const rawPrefix = `/${owner}/${repo}/${ref}/`;
+          let targetPath: string | null = null;
+          if (url.hostname === 'github.com' && url.pathname.startsWith(blobPrefix)) {
+            targetPath = decodeSafe(url.pathname.slice(blobPrefix.length));
+          } else if (url.hostname === 'raw.githubusercontent.com' && url.pathname.startsWith(rawPrefix)) {
+            targetPath = decodeSafe(url.pathname.slice(rawPrefix.length));
+          }
+          if (targetPath && docKindForPath(targetPath)) {
+            anchor.setAttribute('href', internalDocumentUrl({ owner, repo, ref, path: targetPath }));
+            anchor.setAttribute('target', '_top');
+            return;
+          }
+        } catch {
+          // Fall through and treat as an external link.
         }
-        if (targetPath && docKindForPath(targetPath)) {
-          anchor.setAttribute('href', internalDocumentUrl({ owner, repo, ref, path: targetPath }));
-          anchor.setAttribute('target', '_top');
-          return;
-        }
-      } catch {
-        // Fall through and treat as an external link.
       }
       setExternal(href);
       return;
@@ -249,11 +314,13 @@ export async function prepareHtmlDocument(options: PrepareHtmlOptions): Promise<
 
     const resolved = resolveRelativePath(path, href);
     if (!resolved) return;
-    if (docKindForPath(resolved)) {
+    const hashIndex = href.indexOf('#');
+    const suffix = hashIndex >= 0 ? href.slice(hashIndex) : '';
+    if (!standalone && docKindForPath(resolved)) {
       anchor.setAttribute('href', internalDocumentUrl({ owner, repo, ref, path: resolved }));
       anchor.setAttribute('target', '_top');
     } else {
-      setExternal(`https://github.com/${owner}/${repo}/blob/${encodeURIComponent(ref)}/${encodeRepoPath(resolved)}`);
+      setExternal(`https://github.com/${owner}/${repo}/blob/${encodeURIComponent(ref)}/${encodeRepoPath(resolved)}${standalone ? suffix : ''}`);
     }
   };
 
@@ -276,6 +343,18 @@ export async function prepareHtmlDocument(options: PrepareHtmlOptions): Promise<
       const resolved = resolveRelativePath(path, href);
       if (!resolved) {
         link.remove();
+        return;
+      }
+      if (standalone) {
+        const css = await fetchCssText(resolved, 0);
+        if (css === null) {
+          link.remove();
+          return;
+        }
+        const style = doc.createElement('style');
+        style.setAttribute('data-mdweave-source', resolved);
+        style.textContent = css;
+        link.replaceWith(style);
         return;
       }
       const cssUrl = await fetchCssUrl(resolved, 0);
@@ -342,6 +421,27 @@ export async function prepareHtmlDocument(options: PrepareHtmlOptions): Promise<
   meta.setAttribute('name', 'referrer');
   meta.setAttribute('content', 'no-referrer');
   head.prepend(meta);
+
+  if (standalone) {
+    if (!head.querySelector('meta[charset]')) {
+      const charset = doc.createElement('meta');
+      charset.setAttribute('charset', 'utf-8');
+      head.prepend(charset);
+    }
+    if (!head.querySelector('meta[name="viewport"]')) {
+      const viewport = doc.createElement('meta');
+      viewport.setAttribute('name', 'viewport');
+      viewport.setAttribute('content', 'width=device-width, initial-scale=1');
+      const charset = head.querySelector('meta[charset]');
+      head.insertBefore(viewport, charset?.nextSibling ?? head.firstChild);
+    }
+    if (!head.querySelector('meta[name="generator"]')) {
+      const generator = doc.createElement('meta');
+      generator.setAttribute('name', 'generator');
+      generator.setAttribute('content', 'MDWeave');
+      head.appendChild(generator);
+    }
+  }
 
   const srcdoc = `<!doctype html>\n${doc.documentElement.outerHTML}`;
   return {
