@@ -11,6 +11,7 @@ import {
   RefreshCw,
   Save,
   Settings2,
+  Share2,
   Sun,
 } from 'lucide-react';
 import MarkdownEditor, { type MarkdownEditorHandle } from '../editor/MarkdownEditor';
@@ -151,6 +152,7 @@ export default function Workspace({ route, auth, theme, onToggleTheme, onOpenTok
   const [saveSeedNewBranch, setSaveSeedNewBranch] = useState(false);
 
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [shareBusy, setShareBusy] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
 
   const editorRef = useRef<MarkdownEditorHandle | null>(null);
@@ -636,6 +638,32 @@ export default function Workspace({ route, auth, theme, onToggleTheme, onOpenTok
     }
   };
 
+  const handleShare = async () => {
+    if (!file || fileStatus !== 'ready' || shareBusy) return;
+    setShareBusy(true);
+    try {
+      const { buildSharedPage, downloadSharedPage } = await import('../lib/share');
+      const result = await buildSharedPage({
+        kind: file.kind,
+        content: file.content,
+        path: file.path,
+        owner,
+        repo,
+        ref: file.ref,
+        token: auth.token,
+      });
+      downloadSharedPage(result.html, result.fileName);
+      const skipped = result.missingAssets > 0
+        ? ` · ${result.missingAssets} ${result.missingAssets === 1 ? 'asset' : 'assets'} could not be embedded`
+        : '';
+      showToast(`Shared ${result.fileName}${skipped}`);
+    } catch (caught: unknown) {
+      showToast(`Could not share this page: ${errorMessage(caught)}`);
+    } finally {
+      setShareBusy(false);
+    }
+  };
+
   const openMapping = () => {
     if (!mappingReady) {
       showToast('Wait for the repository scan to finish.');
@@ -713,6 +741,19 @@ export default function Workspace({ route, auth, theme, onToggleTheme, onOpenTok
               'Unsaved changes'
             )}
           </span>
+        ) : null}
+        {currentKind && fileStatus === 'ready' ? (
+          <button
+            className="button button-quiet button-share"
+            type="button"
+            onClick={handleShare}
+            disabled={shareBusy}
+            title="Download a self-contained HTML copy of this page"
+            aria-label={shareBusy ? 'Preparing share file' : 'Share page'}
+          >
+            {shareBusy ? <Loader2 className="spin" size={15} /> : <Share2 size={15} />}
+            <span>{shareBusy ? 'Preparing…' : 'Share'}</span>
+          </button>
         ) : null}
         {currentKind === 'markdown' && fileStatus === 'ready' ? (
           <button
